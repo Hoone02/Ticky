@@ -731,7 +731,6 @@ public partial class MainWindow : Window
         {
             Topmost = false;
             Topmost = true;
-            Activate();
             ApplyNativeTopmost(HwndTopmost);
         }
         else
