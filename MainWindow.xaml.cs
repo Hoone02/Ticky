@@ -21,6 +21,18 @@ public partial class MainWindow : Window
 {
     private const string StartupValueName = "Ticky";
     private const string LegacyStartupValueName = "TodoListLight";
+    private const string DefaultFontFamilyName = "Hancom MalangMalang, Han Santteut Dotum, Noto Sans KR, Malgun Gothic, Segoe UI";
+    private static readonly string[] PreferredFontFamilies =
+    [
+        "Hancom MalangMalang",
+        "Han Santteut Dotum",
+        "Noto Sans KR",
+        "Malgun Gothic",
+        "Segoe UI",
+        "Arial",
+        "Verdana",
+        "Tahoma"
+    ];
     private static readonly IntPtr HwndTopmost = new(-1);
     private static readonly IntPtr HwndNotTopmost = new(-2);
     private const uint SwpNoMove = 0x0002;
@@ -85,6 +97,8 @@ public partial class MainWindow : Window
 
     private void ApplyState()
     {
+        ApplyAppFont(_state.FontFamilyName, save: false);
+
         foreach (var item in _state.Items)
         {
             item.PropertyChanged += TodoItem_PropertyChanged;
@@ -174,26 +188,48 @@ public partial class MainWindow : Window
         EditSeparatorTitle(item);
     }
 
-    private void SeparatorRow_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    private void RenameTodoMenuItem_Click(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not TodoItem item)
         {
             return;
         }
 
-        EditSeparatorTitle(item);
-        e.Handled = true;
+        RenameItem(item);
+    }
+
+    private void SeparatorRow_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        TodoItem_PreviewMouseRightButtonDown(sender, e);
     }
 
     private void EditSeparatorTitle(TodoItem item)
     {
-        var title = ShowSeparatorTitleDialog(item.SeparatorTitle);
+        var title = ShowTextInputDialog("\uAD6C\uBD84\uC120 \uC774\uB984\uBCC0\uACBD", item.SeparatorTitle);
         if (title is null)
         {
             return;
         }
 
         item.SeparatorTitle = title.Trim();
+        SaveState();
+    }
+
+    private void RenameItem(TodoItem item)
+    {
+        if (item.IsSeparator)
+        {
+            EditSeparatorTitle(item);
+            return;
+        }
+
+        var text = ShowTextInputDialog("\uD56D\uBAA9 \uC774\uB984\uBCC0\uACBD", item.Text);
+        if (text is null)
+        {
+            return;
+        }
+
+        item.Text = text.Trim();
         SaveState();
     }
 
@@ -257,6 +293,7 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
+
     private void TodoItem_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not TodoItem item)
@@ -264,15 +301,12 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (item.IsSeparator)
-        {
-            EditSeparatorTitle(item);
-            e.Handled = true;
-            return;
-        }
-
         var menu = new ContextMenu { DataContext = item };
-        var addSeparatorItem = new MenuItem { Header = "구분선 추가", DataContext = item };
+        var renameItem = new MenuItem { Header = "\uC774\uB984\uBCC0\uACBD", DataContext = item };
+        renameItem.Click += RenameTodoMenuItem_Click;
+        menu.Items.Add(renameItem);
+
+        var addSeparatorItem = new MenuItem { Header = "\uAD6C\uBD84\uC120 \uCD94\uAC00", DataContext = item };
         addSeparatorItem.Click += AddSeparatorMenuItem_Click;
         menu.Items.Add(addSeparatorItem);
         menu.PlacementTarget = (UIElement)sender;
@@ -724,6 +758,17 @@ public partial class MainWindow : Window
         ApplyPinMode(save: true);
     }
 
+    private void SettingsButton_Click(object sender, RoutedEventArgs e)
+    {
+        ShowSettingsDialog();
+    }
+
+    private void SettingsButton_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        ShowSettingsDialog();
+        e.Handled = true;
+    }
+
     private void ApplyPinMode(bool save)
     {
         var isPinned = PinToggle.IsChecked == true;
@@ -766,6 +811,20 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ApplyAppFont(string? fontFamilyName, bool save)
+    {
+        var selectedFontFamilyName = string.IsNullOrWhiteSpace(fontFamilyName)
+            ? DefaultFontFamilyName
+            : fontFamilyName.Trim();
+
+        FontFamily = new FontFamily(selectedFontFamilyName);
+
+        if (save)
+        {
+            SaveState();
+        }
+    }
+
     private void TodoItem_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (!_isLoading)
@@ -796,6 +855,7 @@ public partial class MainWindow : Window
             Items = [.. _items],
             IsPinned = PinToggle.IsChecked == true,
             OpacityPercent = Math.Clamp(OpacitySlider.Value, 45, 100),
+            FontFamilyName = FontFamily.Source,
             Left = GetFiniteOrNull(RestoreBounds.Left),
             Top = GetFiniteOrNull(RestoreBounds.Top),
             Width = GetFiniteOrDefault(RestoreBounds.Width, Width),
@@ -874,11 +934,136 @@ public partial class MainWindow : Window
         SetWindowPos(handle, insertAfter, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
     }
 
-    private string? ShowSeparatorTitleDialog(string currentTitle)
+    private void ShowSettingsDialog()
     {
         var dialog = new Window
         {
-            Title = "구분선 제목",
+            Title = "\uC124\uC815",
+            Width = 320,
+            Height = 220,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = this,
+            ResizeMode = ResizeMode.NoResize,
+            WindowStyle = WindowStyle.None,
+            AllowsTransparency = true,
+            Background = Brushes.Transparent,
+            FontFamily = FontFamily,
+            Topmost = Topmost
+        };
+
+        var fontOptions = GetFontOptions();
+        var currentFont = FontFamily.Source;
+
+        var title = new TextBlock
+        {
+            Text = "\uC124\uC815",
+            Foreground = (Brush)FindResource("Ink"),
+            FontSize = 17,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(16, 14, 16, 10)
+        };
+
+        var fontLabel = new TextBlock
+        {
+            Text = "\uD3F0\uD2B8",
+            Foreground = (Brush)FindResource("Muted"),
+            FontSize = 12,
+            Margin = new Thickness(16, 0, 16, 6)
+        };
+
+        var fontComboBox = new ComboBox
+        {
+            ItemsSource = fontOptions,
+            SelectedItem = fontOptions.FirstOrDefault(font => string.Equals(font, currentFont, StringComparison.OrdinalIgnoreCase))
+                ?? fontOptions.FirstOrDefault(),
+            Margin = new Thickness(16, 0, 16, 16),
+            Style = (Style)FindResource(typeof(ComboBox)),
+            ItemContainerStyle = (Style)FindResource(typeof(ComboBoxItem))
+        };
+
+        var okButton = new Button
+        {
+            Content = "\uD655\uC778",
+            Style = (Style)FindResource("DialogButton"),
+            Margin = new Thickness(0, 0, 8, 0)
+        };
+
+        var cancelButton = new Button
+        {
+            Content = "\uCDE8\uC18C",
+            Style = (Style)FindResource("DialogButton")
+        };
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(16, 0, 16, 14)
+        };
+        buttons.Children.Add(okButton);
+        buttons.Children.Add(cancelButton);
+
+        var panel = new DockPanel();
+        DockPanel.SetDock(title, Dock.Top);
+        DockPanel.SetDock(fontLabel, Dock.Top);
+        DockPanel.SetDock(fontComboBox, Dock.Top);
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        panel.Children.Add(title);
+        panel.Children.Add(fontLabel);
+        panel.Children.Add(fontComboBox);
+        panel.Children.Add(buttons);
+
+        dialog.Content = new Border
+        {
+            Background = (Brush)FindResource("Paper"),
+            BorderBrush = (Brush)FindResource("Line"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Child = panel
+        };
+
+        okButton.Click += (_, _) =>
+        {
+            dialog.DialogResult = true;
+            dialog.Close();
+        };
+
+        cancelButton.Click += (_, _) =>
+        {
+            dialog.DialogResult = false;
+            dialog.Close();
+        };
+
+        if (dialog.ShowDialog() == true && fontComboBox.SelectedItem is string selectedFont)
+        {
+            ApplyAppFont(selectedFont, save: true);
+        }
+    }
+
+    private static List<string> GetFontOptions()
+    {
+        var installedFontNames = Fonts.SystemFontFamilies
+            .Select(font => font.Source)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var fonts = PreferredFontFamilies
+            .Where(installedFontNames.Contains)
+            .ToList();
+
+        if (fonts.Count == 0)
+        {
+            fonts.Add("Malgun Gothic");
+            fonts.Add("Segoe UI");
+        }
+
+        return fonts;
+    }
+
+    private string? ShowTextInputDialog(string titleText, string currentTitle)
+    {
+        var dialog = new Window
+        {
+            Title = titleText,
             Width = 260,
             Height = 130,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
@@ -901,17 +1086,15 @@ public partial class MainWindow : Window
 
         var okButton = new Button
         {
-            Content = "확인",
-            Width = 68,
-            Height = 28,
+            Content = "\uD655\uC778",
+            Style = (Style)FindResource("DialogButton"),
             Margin = new Thickness(0, 0, 8, 0)
         };
 
         var cancelButton = new Button
         {
-            Content = "취소",
-            Width = 68,
-            Height = 28
+            Content = "\uCDE8\uC18C",
+            Style = (Style)FindResource("DialogButton")
         };
 
         var buttons = new StackPanel
@@ -1108,6 +1291,7 @@ public sealed class AppState
     public List<TodoItem> Items { get; set; } = [];
     public bool IsPinned { get; set; } = true;
     public double OpacityPercent { get; set; } = 95;
+    public string FontFamilyName { get; set; } = "Hancom MalangMalang, Han Santteut Dotum, Noto Sans KR, Malgun Gothic, Segoe UI";
     public double? Left { get; set; }
     public double? Top { get; set; }
     public double Width { get; set; } = 360;

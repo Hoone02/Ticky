@@ -4,6 +4,7 @@ publish/
 publish-*/
 release/
 installer-dist/
+installer-dist-test/
 setup/Payload/*.zip
 .vs/
 *.user
