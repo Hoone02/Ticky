@@ -49,6 +49,10 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<TodoProject> _projects = [];
     private TodoProject _currentProject = new() { Name = DefaultProjectName };
     private TodoProject? _dropTargetProject;
+    private TodoProject? _draggedProject;
+    private Point _projectDragStartPoint;
+    private bool _isDraggingProject;
+    private bool _didReorderProject;
     private readonly DispatcherTimer _opacityCloseTimer;
     private Point _todoDragStartPoint;
     private TodoItem? _draggedTodoItem;
@@ -192,13 +196,93 @@ public partial class MainWindow : Window
         if (e.ClickCount == 2)
         {
             RenameProject(project);
+            e.Handled = true;
+            return;
         }
-        else if (!ReferenceEquals(project, _currentProject))
+
+        if (!ReferenceEquals(project, _currentProject))
         {
             SelectProject(project, save: true);
         }
 
+        _draggedProject = project;
+        _projectDragStartPoint = e.GetPosition(this);
+        _isDraggingProject = false;
+        _didReorderProject = false;
         e.Handled = true;
+    }
+
+    private void UpdateProjectDrag(MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed || _draggedProject is null)
+        {
+            return;
+        }
+
+        var position = e.GetPosition(this);
+        if (!_isDraggingProject)
+        {
+            if (Math.Abs(position.X - _projectDragStartPoint.X) <= SystemParameters.MinimumHorizontalDragDistance)
+            {
+                return;
+            }
+
+            _isDraggingProject = true;
+            Mouse.Capture(this, CaptureMode.SubTree);
+        }
+
+        e.Handled = true;
+
+        var tab = FindProjectTab(VisualTreeHelper.HitTest(this, position)?.VisualHit);
+        if (tab?.DataContext is not TodoProject target || ReferenceEquals(target, _draggedProject))
+        {
+            return;
+        }
+
+        var oldIndex = _projects.IndexOf(_draggedProject);
+        var newIndex = _projects.IndexOf(target);
+        if (oldIndex < 0 || newIndex < 0)
+        {
+            return;
+        }
+
+        // Only swap once the pointer passes the target's midpoint, so tabs of different widths don't flicker back and forth.
+        var left = tab.TransformToAncestor(this).Transform(new Point(0, 0)).X;
+        var center = left + tab.ActualWidth / 2;
+        if ((newIndex > oldIndex && position.X < center) || (newIndex < oldIndex && position.X > center))
+        {
+            return;
+        }
+
+        _projects.Move(oldIndex, newIndex);
+        _didReorderProject = true;
+    }
+
+    private void EndProjectDrag()
+    {
+        if (_isDraggingProject && _didReorderProject)
+        {
+            SaveState();
+        }
+
+        _draggedProject = null;
+        _isDraggingProject = false;
+        _didReorderProject = false;
+    }
+
+    private static Border? FindProjectTab(DependencyObject? child)
+    {
+        while (child is not null)
+        {
+            if (child is Border { Name: "TabRoot" } tab)
+            {
+                return tab;
+            }
+
+            child = VisualTreeHelper.GetParent(child);
+        }
+
+        return null;
     }
 
     private void ProjectTab_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
@@ -719,6 +803,7 @@ public partial class MainWindow : Window
             UpdateCurrentVersionBannerVisibility();
         }
 
+        UpdateProjectDrag(e);
         UpdateTodoDrag(e);
     }
 
@@ -764,6 +849,7 @@ public partial class MainWindow : Window
 
         _clearSelectionOnMouseUp = false;
 
+        EndProjectDrag();
         EndTodoDrag();
     }
 
