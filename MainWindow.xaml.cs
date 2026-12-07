@@ -44,10 +44,16 @@ public partial class MainWindow : Window
         "TodoListLight");
     private static readonly string StatePath = Path.Combine(DataDirectory, "state.json");
 
-    private readonly ObservableCollection<TodoItem> _items = [];
+    private const string DefaultProjectName = "\uAE30\uBCF8";
+
+    private readonly ObservableCollection<TodoProject> _projects = [];
+    private TodoProject _currentProject = new() { Name = DefaultProjectName };
+    private TodoProject? _dropTargetProject;
     private readonly DispatcherTimer _opacityCloseTimer;
     private Point _todoDragStartPoint;
     private TodoItem? _draggedTodoItem;
+    private TodoItem? _selectionAnchor;
+    private bool _clearSelectionOnMouseUp;
     private bool _isReorderingTodo;
     private bool _didReorderTodo;
     private bool _isShowingCurrentVersion;
@@ -59,7 +65,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        TodoItems.ItemsSource = _items;
+        ProjectTabs.ItemsSource = _projects;
         _opacityCloseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
         _opacityCloseTimer.Tick += OpacityCloseTimer_Tick;
 
@@ -99,11 +105,35 @@ public partial class MainWindow : Window
     {
         ApplyAppFont(_state.FontFamilyName, save: false);
 
-        foreach (var item in _state.Items)
+        var projects = _state.Projects ?? [];
+        if (projects.Count == 0)
         {
-            item.PropertyChanged += TodoItem_PropertyChanged;
-            _items.Add(item);
+            // Migrate the single-list state from earlier versions into a default project.
+            projects.Add(new TodoProject
+            {
+                Name = DefaultProjectName,
+                Items = new ObservableCollection<TodoItem>(_state.Items ?? [])
+            });
         }
+
+        foreach (var project in projects)
+        {
+            if (string.IsNullOrWhiteSpace(project.Name))
+            {
+                project.Name = DefaultProjectName;
+            }
+
+            foreach (var item in project.Items)
+            {
+                item.PropertyChanged += TodoItem_PropertyChanged;
+            }
+
+            _projects.Add(project);
+        }
+
+        SelectProject(
+            _projects.FirstOrDefault(project => project.Id == _state.SelectedProjectId) ?? _projects[0],
+            save: false);
 
         PinToggle.IsChecked = _state.IsPinned;
         ApplyPinMode(save: false);
@@ -133,6 +163,322 @@ public partial class MainWindow : Window
         }
     }
 
+    private ObservableCollection<TodoItem> CurrentItems => _currentProject.Items;
+
+    private void SelectProject(TodoProject project, bool save)
+    {
+        ClearSelection();
+        foreach (var other in _projects)
+        {
+            other.IsSelected = ReferenceEquals(other, project);
+        }
+
+        _currentProject = project;
+        TodoItems.ItemsSource = project.Items;
+
+        if (save)
+        {
+            SaveState();
+        }
+    }
+
+    private void ProjectTab_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not TodoProject project)
+        {
+            return;
+        }
+
+        if (e.ClickCount == 2)
+        {
+            RenameProject(project);
+        }
+        else if (!ReferenceEquals(project, _currentProject))
+        {
+            SelectProject(project, save: true);
+        }
+
+        e.Handled = true;
+    }
+
+    private void ProjectTab_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not TodoProject project)
+        {
+            return;
+        }
+
+        var menu = new ContextMenu();
+        var renameItem = new MenuItem { Header = "\uC774\uB984\uBCC0\uACBD" };
+        renameItem.Click += (_, _) => RenameProject(project);
+        menu.Items.Add(renameItem);
+
+        if (_projects.Count > 1)
+        {
+            if (_projects.IndexOf(project) > 0)
+            {
+                var moveLeftItem = new MenuItem { Header = "\uC67C\uCABD\uC73C\uB85C \uC774\uB3D9" };
+                moveLeftItem.Click += (_, _) => MoveProject(project, -1);
+                menu.Items.Add(moveLeftItem);
+            }
+
+            if (_projects.IndexOf(project) < _projects.Count - 1)
+            {
+                var moveRightItem = new MenuItem { Header = "\uC624\uB978\uCABD\uC73C\uB85C \uC774\uB3D9" };
+                moveRightItem.Click += (_, _) => MoveProject(project, 1);
+                menu.Items.Add(moveRightItem);
+            }
+
+            var deleteItem = new MenuItem { Header = "\uC0AD\uC81C" };
+            deleteItem.Click += (_, _) => DeleteProject(project);
+            menu.Items.Add(deleteItem);
+        }
+
+        menu.PlacementTarget = (UIElement)sender;
+        menu.IsOpen = true;
+        e.Handled = true;
+    }
+
+    private void ProjectTabsScroller_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        ProjectTabsScroller.ScrollToHorizontalOffset(ProjectTabsScroller.HorizontalOffset - e.Delta / 3.0);
+        e.Handled = true;
+    }
+
+    private void AddProjectButton_Click(object sender, RoutedEventArgs e)
+    {
+        AddProject();
+    }
+
+    private void AddProjectButton_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        AddProject();
+        e.Handled = true;
+    }
+
+    private void AddProject()
+    {
+        var name = ShowTextInputDialog("\uD504\uB85C\uC81D\uD2B8 \uCD94\uAC00", string.Empty)?.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return;
+        }
+
+        var project = new TodoProject { Name = name };
+        _projects.Add(project);
+        SelectProject(project, save: true);
+        ProjectTabsScroller.ScrollToRightEnd();
+    }
+
+    private void RenameProject(TodoProject project)
+    {
+        var name = ShowTextInputDialog("\uD504\uB85C\uC81D\uD2B8 \uC774\uB984\uBCC0\uACBD", project.Name)?.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return;
+        }
+
+        project.Name = name;
+        SaveState();
+    }
+
+    private void MoveProject(TodoProject project, int offset)
+    {
+        var oldIndex = _projects.IndexOf(project);
+        var newIndex = oldIndex + offset;
+        if (oldIndex < 0 || newIndex < 0 || newIndex >= _projects.Count)
+        {
+            return;
+        }
+
+        _projects.Move(oldIndex, newIndex);
+        SaveState();
+    }
+
+    private void DeleteProject(TodoProject project)
+    {
+        if (_projects.Count <= 1)
+        {
+            return;
+        }
+
+        if (project.Items.Count > 0)
+        {
+            var result = MessageBox.Show(
+                this,
+                $"'{project.Name}' \uD504\uB85C\uC81D\uD2B8\uC640 \uD56D\uBAA9 {project.Items.Count}\uAC1C\uB97C \uC0AD\uC81C\uD560\uAE4C\uC694?",
+                "Ticky",
+                MessageBoxButton.OKCancel,
+                MessageBoxImage.Question);
+            if (result != MessageBoxResult.OK)
+            {
+                return;
+            }
+        }
+
+        var index = _projects.IndexOf(project);
+        foreach (var item in project.Items)
+        {
+            item.PropertyChanged -= TodoItem_PropertyChanged;
+        }
+
+        _projects.Remove(project);
+
+        if (ReferenceEquals(project, _currentProject))
+        {
+            SelectProject(_projects[Math.Clamp(index, 0, _projects.Count - 1)], save: false);
+        }
+
+        SaveState();
+    }
+
+    private void MoveTodosToProject(IReadOnlyList<TodoItem> items, TodoProject target)
+    {
+        if (ReferenceEquals(target, _currentProject) || items.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var item in items)
+        {
+            if (CurrentItems.Remove(item))
+            {
+                item.IsSelected = false;
+                target.Items.Add(item);
+            }
+        }
+
+        _selectionAnchor = null;
+        SaveState();
+    }
+
+    private List<TodoItem> GetSelectedItems()
+    {
+        return CurrentItems.Where(item => item.IsSelected).ToList();
+    }
+
+    // The items an action on `item` applies to: the whole selection when `item` is part of it.
+    private List<TodoItem> GetActionItems(TodoItem item)
+    {
+        if (item.IsSelected)
+        {
+            var selected = GetSelectedItems();
+            if (selected.Count > 0)
+            {
+                return selected;
+            }
+        }
+
+        return [item];
+    }
+
+    private void ClearSelection()
+    {
+        foreach (var item in CurrentItems)
+        {
+            item.IsSelected = false;
+        }
+
+        _selectionAnchor = null;
+    }
+
+    private void SelectRange(TodoItem from, TodoItem to)
+    {
+        var start = CurrentItems.IndexOf(from);
+        var end = CurrentItems.IndexOf(to);
+        if (start < 0 || end < 0)
+        {
+            return;
+        }
+
+        if (start > end)
+        {
+            (start, end) = (end, start);
+        }
+
+        for (var i = 0; i < CurrentItems.Count; i++)
+        {
+            CurrentItems[i].IsSelected = i >= start && i <= end;
+        }
+    }
+
+    // Selects a separator plus everything below it up to the next separator; deselects if already all selected.
+    private void ToggleSeparatorSection(TodoItem separator)
+    {
+        var start = CurrentItems.IndexOf(separator);
+        if (start < 0)
+        {
+            return;
+        }
+
+        var end = start + 1;
+        while (end < CurrentItems.Count && !CurrentItems[end].IsSeparator)
+        {
+            end++;
+        }
+
+        var section = CurrentItems.Skip(start).Take(end - start).ToList();
+        var select = section.Any(item => !item.IsSelected);
+        foreach (var item in section)
+        {
+            item.IsSelected = select;
+        }
+    }
+
+    private void SelectAllItems()
+    {
+        foreach (var item in CurrentItems)
+        {
+            item.IsSelected = true;
+        }
+
+        _selectionAnchor = CurrentItems.FirstOrDefault();
+    }
+
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (Keyboard.FocusedElement is TextBox)
+        {
+            return;
+        }
+
+        if (e.Key == Key.Escape)
+        {
+            ClearSelection();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.A && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            SelectAllItems();
+            e.Handled = true;
+        }
+    }
+
+    private void SetDropTargetProject(TodoProject? project)
+    {
+        if (ReferenceEquals(project, _currentProject))
+        {
+            project = null;
+        }
+
+        if (ReferenceEquals(project, _dropTargetProject))
+        {
+            return;
+        }
+
+        if (_dropTargetProject is not null)
+        {
+            _dropTargetProject.IsDropTarget = false;
+        }
+
+        _dropTargetProject = project;
+
+        if (_dropTargetProject is not null)
+        {
+            _dropTargetProject.IsDropTarget = true;
+        }
+    }
+
     private void AddTodo()
     {
         var text = TodoInput.Text.Trim();
@@ -143,7 +489,7 @@ public partial class MainWindow : Window
 
         var item = new TodoItem { Text = text };
         item.PropertyChanged += TodoItem_PropertyChanged;
-        _items.Add(item);
+        CurrentItems.Add(item);
         TodoInput.Clear();
         SaveState();
     }
@@ -165,14 +511,14 @@ public partial class MainWindow : Window
         var separator = new TodoItem { Kind = TodoItem.SeparatorKind };
         separator.PropertyChanged += TodoItem_PropertyChanged;
 
-        var targetIndex = targetItem is null ? -1 : _items.IndexOf(targetItem);
+        var targetIndex = targetItem is null ? -1 : CurrentItems.IndexOf(targetItem);
         if (targetIndex < 0)
         {
-            _items.Add(separator);
+            CurrentItems.Add(separator);
         }
         else
         {
-            _items.Insert(targetIndex + 1, separator);
+            CurrentItems.Insert(targetIndex + 1, separator);
         }
 
         SaveState();
@@ -258,7 +604,7 @@ public partial class MainWindow : Window
         }
 
         item.PropertyChanged -= TodoItem_PropertyChanged;
-        _items.Remove(item);
+        CurrentItems.Remove(item);
         SaveState();
     }
 
@@ -271,8 +617,42 @@ public partial class MainWindow : Window
             return;
         }
 
+        if ((sender as FrameworkElement)?.DataContext is not TodoItem item)
+        {
+            return;
+        }
+
+        // Take focus off the input box so Ctrl+A / Esc act on the list.
+        Keyboard.ClearFocus();
+        _clearSelectionOnMouseUp = false;
+        var modifiers = Keyboard.Modifiers;
+        if (modifiers.HasFlag(ModifierKeys.Shift) && _selectionAnchor is not null && CurrentItems.Contains(_selectionAnchor))
+        {
+            SelectRange(_selectionAnchor, item);
+        }
+        else if (modifiers.HasFlag(ModifierKeys.Control) && item.IsSeparator)
+        {
+            ToggleSeparatorSection(item);
+            _selectionAnchor = item;
+        }
+        else if (modifiers.HasFlag(ModifierKeys.Control))
+        {
+            item.IsSelected = !item.IsSelected;
+            _selectionAnchor = item;
+        }
+        else if (item.IsSelected)
+        {
+            // Keep the selection so it can be dragged as a group; a plain click clears it on release.
+            _clearSelectionOnMouseUp = true;
+        }
+        else
+        {
+            ClearSelection();
+            _selectionAnchor = item;
+        }
+
         _todoDragStartPoint = e.GetPosition(null);
-        _draggedTodoItem = (sender as FrameworkElement)?.DataContext as TodoItem;
+        _draggedTodoItem = item;
         _isReorderingTodo = false;
         _didReorderTodo = false;
     }
@@ -301,6 +681,11 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (!item.IsSelected)
+        {
+            ClearSelection();
+        }
+
         var menu = new ContextMenu { DataContext = item };
         var renameItem = new MenuItem { Header = "\uC774\uB984\uBCC0\uACBD", DataContext = item };
         renameItem.Click += RenameTodoMenuItem_Click;
@@ -309,6 +694,17 @@ public partial class MainWindow : Window
         var addSeparatorItem = new MenuItem { Header = "\uAD6C\uBD84\uC120 \uCD94\uAC00", DataContext = item };
         addSeparatorItem.Click += AddSeparatorMenuItem_Click;
         menu.Items.Add(addSeparatorItem);
+
+        var actionItems = GetActionItems(item);
+        var countText = actionItems.Count > 1 ? $" ({actionItems.Count}\uAC1C)" : string.Empty;
+        foreach (var project in _projects.Where(project => !ReferenceEquals(project, _currentProject)))
+        {
+            var target = project;
+            var moveItem = new MenuItem { Header = $"\u2192 {target.Name}(\uC73C)\uB85C \uC774\uB3D9{countText}" };
+            moveItem.Click += (_, _) => MoveTodosToProject(actionItems, target);
+            menu.Items.Add(moveItem);
+        }
+
         menu.PlacementTarget = (UIElement)sender;
         menu.IsOpen = true;
         e.Handled = true;
@@ -351,10 +747,22 @@ public partial class MainWindow : Window
 
     private void Window_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (_isReorderingTodo && _didReorderTodo)
+        if (_isReorderingTodo && _draggedTodoItem is not null && _dropTargetProject is not null)
+        {
+            MoveTodosToProject(GetActionItems(_draggedTodoItem), _dropTargetProject);
+        }
+        else if (_isReorderingTodo && _didReorderTodo)
         {
             SaveState();
         }
+        else if (!_isReorderingTodo && _clearSelectionOnMouseUp && _draggedTodoItem is not null)
+        {
+            var clicked = _draggedTodoItem;
+            ClearSelection();
+            _selectionAnchor = clicked;
+        }
+
+        _clearSelectionOnMouseUp = false;
 
         EndTodoDrag();
     }
@@ -390,7 +798,10 @@ public partial class MainWindow : Window
     private void BeginTodoDrag()
     {
         _isReorderingTodo = true;
-        DragGhostText.Text = _draggedTodoItem?.DisplayText ?? string.Empty;
+        var dragCount = _draggedTodoItem is null ? 0 : GetActionItems(_draggedTodoItem).Count;
+        DragGhostText.Text = dragCount > 1
+            ? $"{dragCount}\uAC1C \uD56D\uBAA9"
+            : _draggedTodoItem?.DisplayText ?? string.Empty;
         DragGhost.Visibility = Visibility.Visible;
         Mouse.Capture(this, CaptureMode.SubTree);
     }
@@ -404,6 +815,14 @@ public partial class MainWindow : Window
     private void ReorderTodoUnderPointer(Point position)
     {
         var hit = VisualTreeHelper.HitTest(this, position);
+        var targetProject = FindParentWithDataContext<TodoProject>(hit?.VisualHit);
+        SetDropTargetProject(targetProject);
+        if (targetProject is not null || (_draggedTodoItem is not null && GetActionItems(_draggedTodoItem).Count > 1))
+        {
+            // A multi-item drag only targets project tabs; reordering moves a single item.
+            return;
+        }
+
         var targetItem = FindParentWithDataContext<TodoItem>(hit?.VisualHit) ??
                          FindNearestItemByY(position);
         if (_draggedTodoItem is null ||
@@ -413,14 +832,14 @@ public partial class MainWindow : Window
             return;
         }
 
-        var oldIndex = _items.IndexOf(_draggedTodoItem);
-        var newIndex = _items.IndexOf(targetItem);
+        var oldIndex = CurrentItems.IndexOf(_draggedTodoItem);
+        var newIndex = CurrentItems.IndexOf(targetItem);
         if (oldIndex < 0 || newIndex < 0 || oldIndex == newIndex)
         {
             return;
         }
 
-        _items.Move(oldIndex, newIndex);
+        CurrentItems.Move(oldIndex, newIndex);
         _didReorderTodo = true;
     }
 
@@ -429,7 +848,7 @@ public partial class MainWindow : Window
         TodoItem? nearestItem = null;
         var nearestDistance = double.MaxValue;
 
-        foreach (var item in _items)
+        foreach (var item in CurrentItems)
         {
             if (TodoItems.ItemContainerGenerator.ContainerFromItem(item) is not FrameworkElement container)
             {
@@ -461,6 +880,7 @@ public partial class MainWindow : Window
         _draggedTodoItem = null;
         _isReorderingTodo = false;
         _didReorderTodo = false;
+        SetDropTargetProject(null);
         DragGhost.Visibility = Visibility.Collapsed;
         Mouse.Capture(null);
     }
@@ -827,6 +1247,11 @@ public partial class MainWindow : Window
 
     private void TodoItem_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(TodoItem.IsSelected))
+        {
+            return;
+        }
+
         if (!_isLoading)
         {
             SaveState();
@@ -852,7 +1277,8 @@ public partial class MainWindow : Window
 
         _state = new AppState
         {
-            Items = [.. _items],
+            Projects = [.. _projects],
+            SelectedProjectId = _currentProject.Id,
             IsPinned = PinToggle.IsChecked == true,
             OpacityPercent = Math.Clamp(OpacitySlider.Value, 45, 100),
             FontFamilyName = FontFamily.Source,
@@ -1204,6 +1630,7 @@ public sealed class TodoItem : INotifyPropertyChanged
     private string _text = string.Empty;
     private string _separatorTitle = string.Empty;
     private bool _isDone;
+    private bool _isSelected;
 
     public string Kind
     {
@@ -1271,6 +1698,22 @@ public sealed class TodoItem : INotifyPropertyChanged
     }
 
     [JsonIgnore]
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (_isSelected == value)
+            {
+                return;
+            }
+
+            _isSelected = value;
+            OnPropertyChanged();
+        }
+    }
+
+    [JsonIgnore]
     public bool IsSeparator => string.Equals(Kind, SeparatorKind, StringComparison.OrdinalIgnoreCase);
 
     [JsonIgnore]
@@ -1286,9 +1729,78 @@ public sealed class TodoItem : INotifyPropertyChanged
     }
 }
 
+public sealed class TodoProject : INotifyPropertyChanged
+{
+    private string _name = string.Empty;
+    private bool _isSelected;
+    private bool _isDropTarget;
+
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+
+    public string Name
+    {
+        get => _name;
+        set
+        {
+            if (_name == value)
+            {
+                return;
+            }
+
+            _name = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public ObservableCollection<TodoItem> Items { get; set; } = [];
+
+    [JsonIgnore]
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (_isSelected == value)
+            {
+                return;
+            }
+
+            _isSelected = value;
+            OnPropertyChanged();
+        }
+    }
+
+    [JsonIgnore]
+    public bool IsDropTarget
+    {
+        get => _isDropTarget;
+        set
+        {
+            if (_isDropTarget == value)
+            {
+                return;
+            }
+
+            _isDropTarget = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
+    {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+    }
+}
+
 public sealed class AppState
 {
-    public List<TodoItem> Items { get; set; } = [];
+    // Legacy single-list storage; read only to migrate older state files.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<TodoItem>? Items { get; set; }
+    public List<TodoProject>? Projects { get; set; }
+    public string? SelectedProjectId { get; set; }
     public bool IsPinned { get; set; } = true;
     public double OpacityPercent { get; set; } = 95;
     public string FontFamilyName { get; set; } = "Hancom MalangMalang, Han Santteut Dotum, Noto Sans KR, Malgun Gothic, Segoe UI";
