@@ -46,6 +46,49 @@ Ticky는 많은 기능을 넣기보다, 할 일 목록을 빠르게 적고 계�
 - 투명도 조절: 상단의 투명도 아이콘에 마우스를 올린 뒤 나타나는 슬라이더로 창 투명도를 조절할 수 있습니다.
 - 업데이트: 우측 하단에 `업데이트 확인됨`이 표시되면 해당 문구를 클릭해 최신 버전으로 업데이트할 수 있습니다. 설치 중에는 다운로드/압축 해제 진행률이 표시됩니다. 업데이트가 없을 때는 현재 버전이 표시됩니다.
 
+## AI 연동 (MCP)
+
+Ticky에는 [MCP](https://modelcontextprotocol.io) 서버가 들어 있어서 Claude Code, Claude Desktop, Codex 같은 AI 도구가 할 일을 읽고 추가하고 정리할 수 있습니다. 따로 설치할 것은 없고, 설치된 `Ticky.exe`를 `--mcp` 옵션으로 실행하면 됩니다. AI가 바꾼 내용은 켜져 있는 Ticky 창에 바로 반영됩니다.
+
+기본 설치 경로는 `C:\Users\<사용자>\AppData\Local\Ticky\Ticky.exe`입니다. 설치할 때 경로를 바꿨다면 그 경로를 넣어주세요.
+
+- Claude Code
+
+  ```
+  claude mcp add --scope user ticky -- "C:\Users\<사용자>\AppData\Local\Ticky\Ticky.exe" --mcp
+  ```
+
+- Claude Desktop (`claude_desktop_config.json`)
+
+  ```json
+  {
+    "mcpServers": {
+      "ticky": {
+        "command": "C:\\Users\\<사용자>\\AppData\\Local\\Ticky\\Ticky.exe",
+        "args": ["--mcp"]
+      }
+    }
+  }
+  ```
+
+- Codex (`~/.codex/config.toml`)
+
+  ```toml
+  [mcp_servers.ticky]
+  command = 'C:\Users\<사용자>\AppData\Local\Ticky\Ticky.exe'
+  args = ["--mcp"]
+  ```
+
+AI가 쓸 수 있는 도구:
+
+- `list_projects`, `list_todos`: 프로젝트와 할 일 목록 보기
+- `add_todos`, `add_separator`: 할 일 여러 개 추가, 구분선 추가 (원하는 위치에 넣기 가능)
+- `update_todo`, `set_todos_done`: 내용 수정, 완료 체크
+- `delete_todos`, `move_todos`: 삭제, 다른 프로젝트로 옮기기 또는 순서 바꾸기
+- `create_project`, `rename_project`, `delete_project`: 프로젝트 탭 관리 (항목이 남은 프로젝트는 `force` 없이 지우지 않습니다)
+
+예: "Ticky에 오늘 할 일 정리해줘", "업무 탭에서 끝난 거 다 지워줘", "이 PR 리뷰 항목들 Ticky 새 탭에 넣어줘"
+
 ## 후원
 
 커피 한 잔 던져주고, 업데이트를 재촉해주세요.
@@ -95,6 +138,17 @@ Checked items are marked as complete with a strikethrough, items can be reordere
 - Pin mode: Click the pin icon at the top to keep Ticky above other windows.
 - Transparency: Hover over the transparency icon at the top and use the slider to adjust the window opacity.
 - Update: When `Update available` appears in the bottom-right corner, click it to install the latest version. Download/extract progress is shown while installing. When there is no update, the current version is shown instead.
+
+## AI Integration (MCP)
+
+Ticky includes an [MCP](https://modelcontextprotocol.io) server, so AI tools such as Claude Code, Claude Desktop, and Codex can read, add, and organize your todos. Nothing extra to install: run the installed `Ticky.exe` with `--mcp`. Changes made by the AI show up immediately in a running Ticky window.
+
+The default install path is `C:\Users\<you>\AppData\Local\Ticky\Ticky.exe`.
+
+- Claude Code: `claude mcp add --scope user ticky -- "C:\Users\<you>\AppData\Local\Ticky\Ticky.exe" --mcp`
+- Claude Desktop / other clients: command `C:\Users\<you>\AppData\Local\Ticky\Ticky.exe`, args `["--mcp"]`
+
+Tools: `list_projects`, `list_todos`, `add_todos`, `add_separator`, `update_todo`, `set_todos_done`, `delete_todos`, `move_todos`, `create_project`, `rename_project`, `delete_project`.
 
 ## Support
 

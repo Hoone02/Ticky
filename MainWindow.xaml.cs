@@ -39,12 +39,7 @@ public partial class MainWindow : Window
     private const uint SwpNoSize = 0x0001;
     private const uint SwpNoActivate = 0x0010;
 
-    private static readonly string DataDirectory = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "TodoListLight");
-    private static readonly string StatePath = Path.Combine(DataDirectory, "state.json");
-
-    private const string DefaultProjectName = "\uAE30\uBCF8";
+    private const string DefaultProjectName = StateStore.DefaultProjectName;
 
     private readonly ObservableCollection<TodoProject> _projects = [];
     private TodoProject _currentProject = new() { Name = DefaultProjectName };
@@ -65,6 +60,9 @@ public partial class MainWindow : Window
     private bool _isInstallingUpdate;
     private AppState _state = new();
     private bool _isLoading = true;
+    private string? _lastStateJson;
+    private FileSystemWatcher? _stateWatcher;
+    private DispatcherTimer? _externalChangeTimer;
 
     public MainWindow()
     {
@@ -78,6 +76,7 @@ public partial class MainWindow : Window
         EnsureStartupEnabled();
 
         _isLoading = false;
+        StartWatchingStateFile();
         _ = CheckForUpdatesOnStartupAsync();
     }
 
@@ -91,42 +90,124 @@ public partial class MainWindow : Window
     {
         try
         {
-            if (!File.Exists(StatePath))
+            StateStore.WithLock(() =>
             {
-                return;
-            }
-
-            var json = File.ReadAllText(StatePath);
-            _state = JsonSerializer.Deserialize<AppState>(json) ?? new AppState();
+                var json = StateStore.ReadText();
+                _state = StateStore.Parse(json, out var changed);
+                _lastStateJson = json;
+                if (changed && json is not null)
+                {
+                    // Persist migrated data and new item ids so other readers (the MCP server) see stable ids.
+                    _lastStateJson = StateStore.Serialize(_state);
+                    StateStore.WriteText(_lastStateJson);
+                }
+            });
         }
         catch
         {
-            _state = new AppState();
+            _state = StateStore.Parse(null, out _);
         }
+    }
+
+    private void StartWatchingStateFile()
+    {
+        try
+        {
+            Directory.CreateDirectory(StateStore.DataDirectory);
+            _externalChangeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+            _externalChangeTimer.Tick += (_, _) =>
+            {
+                _externalChangeTimer.Stop();
+                ReloadIfChangedExternally();
+            };
+
+            _stateWatcher = new FileSystemWatcher(StateStore.DataDirectory, Path.GetFileName(StateStore.StatePath))
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size
+            };
+            FileSystemEventHandler onChange = (_, _) => Dispatcher.BeginInvoke(() =>
+            {
+                _externalChangeTimer.Stop();
+                _externalChangeTimer.Start();
+            });
+            _stateWatcher.Changed += onChange;
+            _stateWatcher.Created += onChange;
+            _stateWatcher.Renamed += (sender, e) => onChange(sender, e);
+            _stateWatcher.EnableRaisingEvents = true;
+        }
+        catch
+        {
+            Debug.WriteLine("Failed to watch the state file.");
+        }
+    }
+
+    private void ReloadIfChangedExternally()
+    {
+        string? json;
+        try
+        {
+            json = StateStore.WithLock(StateStore.ReadText);
+        }
+        catch
+        {
+            return;
+        }
+
+        if (json is not null && json != _lastStateJson)
+        {
+            ReloadFromJson(json);
+        }
+    }
+
+    // Applies todo/project data written by another process (e.g. the MCP server); window settings stay as they are.
+    private void ReloadFromJson(string json)
+    {
+        var state = StateStore.Parse(json, out _);
+        var currentProjectId = _currentProject.Id;
+
+        _isLoading = true;
+        try
+        {
+            _didReorderProject = false;
+            EndProjectDrag();
+            EndTodoDrag();
+            ClearSelection();
+
+            foreach (var project in _projects)
+            {
+                foreach (var item in project.Items)
+                {
+                    item.PropertyChanged -= TodoItem_PropertyChanged;
+                }
+            }
+
+            _projects.Clear();
+            foreach (var project in state.Projects ?? [])
+            {
+                foreach (var item in project.Items)
+                {
+                    item.PropertyChanged += TodoItem_PropertyChanged;
+                }
+
+                _projects.Add(project);
+            }
+
+            SelectProject(_projects.FirstOrDefault(project => project.Id == currentProjectId) ?? _projects[0], save: false);
+        }
+        finally
+        {
+            _isLoading = false;
+        }
+
+        _lastStateJson = json;
     }
 
     private void ApplyState()
     {
         ApplyAppFont(_state.FontFamilyName, save: false);
 
-        var projects = _state.Projects ?? [];
-        if (projects.Count == 0)
+        foreach (var project in _state.Projects ?? [])
         {
-            // Migrate the single-list state from earlier versions into a default project.
-            projects.Add(new TodoProject
-            {
-                Name = DefaultProjectName,
-                Items = new ObservableCollection<TodoItem>(_state.Items ?? [])
-            });
-        }
-
-        foreach (var project in projects)
-        {
-            if (string.IsNullOrWhiteSpace(project.Name))
-            {
-                project.Name = DefaultProjectName;
-            }
-
             foreach (var item in project.Items)
             {
                 item.PropertyChanged += TodoItem_PropertyChanged;
@@ -1359,8 +1440,6 @@ public partial class MainWindow : Window
 
     private void SaveState()
     {
-        Directory.CreateDirectory(DataDirectory);
-
         _state = new AppState
         {
             Projects = [.. _projects],
@@ -1374,8 +1453,38 @@ public partial class MainWindow : Window
             Height = GetFiniteOrDefault(RestoreBounds.Height, Height)
         };
 
-        var json = JsonSerializer.Serialize(_state, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(StatePath, json);
+        var json = StateStore.Serialize(_state);
+        string? externalJson = null;
+        try
+        {
+            StateStore.WithLock(() =>
+            {
+                var current = StateStore.ReadText();
+                if (current is not null && _lastStateJson is not null && current != _lastStateJson)
+                {
+                    // Another process changed the file since we last read or wrote it: take its data instead of overwriting it.
+                    externalJson = current;
+                    return;
+                }
+
+                if (current != json)
+                {
+                    StateStore.WriteText(json);
+                }
+
+                _lastStateJson = json;
+            });
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Failed to save state: {ex.Message}");
+            return;
+        }
+
+        if (externalJson is not null)
+        {
+            ReloadFromJson(externalJson);
+        }
     }
 
     private static double? GetFiniteOrNull(double value)
@@ -1713,10 +1822,18 @@ public sealed class TodoItem : INotifyPropertyChanged
     public const string SeparatorKind = "Separator";
 
     private string _kind = TodoKind;
+    private string _id = string.Empty;
     private string _text = string.Empty;
     private string _separatorTitle = string.Empty;
     private bool _isDone;
     private bool _isSelected;
+
+    // Stable id used by the MCP server; empty until StateStore.Normalize assigns one.
+    public string Id
+    {
+        get => _id;
+        set => _id = value ?? string.Empty;
+    }
 
     public string Kind
     {
@@ -1821,7 +1938,7 @@ public sealed class TodoProject : INotifyPropertyChanged
     private bool _isSelected;
     private bool _isDropTarget;
 
-    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Id { get; set; } = StateStore.NewId();
 
     public string Name
     {

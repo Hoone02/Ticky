@@ -273,6 +273,8 @@ public static class UpdateService
         $pidToWait = {{processId}}
 
         Wait-Process -Id $pidToWait -ErrorAction SilentlyContinue
+        # MCP server instances (Ticky.exe --mcp) run from the same files; stop them so the copy can replace them.
+        Get-Process -Name 'Ticky' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Milliseconds 400
         Copy-Item -Path (Join-Path $source '*') -Destination $target -Recurse -Force
         Start-Process -FilePath $exe
